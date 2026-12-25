@@ -486,6 +486,31 @@
         font-size: 12px; color: #9be7b5; min-height: 16px; margin-top: 8px;
       }
       #settings-toast.error { color: #ff8c9c; }
+      .share-box {
+        display: none;
+        margin-top: 14px;
+        padding: 12px;
+        border-radius: 8px;
+        background: rgba(32, 194, 104, 0.12);
+        border: 1px solid rgba(155, 231, 181, 0.4);
+      }
+      .share-box.show { display: block; }
+      .share-box label {
+        display: block;
+        font-size: 12px;
+        color: #9be7b5;
+        margin-bottom: 6px;
+      }
+      .share-box input {
+        flex: 1;
+        min-width: 180px;
+        background: rgba(0, 0, 0, 0.45);
+        border: 1px solid rgba(155, 231, 181, 0.4);
+        border-radius: 6px;
+        color: #fff;
+        padding: 7px 10px;
+        font-size: 13px;
+      }
     </style>
 
     <script type="importmap">
@@ -539,7 +564,7 @@
 
     <div id="settings-panel" aria-hidden="true">
       <div class="settings-card" role="dialog" aria-labelledby="settings-title">
-        <h2 id="settings-title">Settings</h2>
+        <h2 id="settings-title">Tạo cây thông của bạn</h2>
 
         <div class="settings-field">
           <label for="set-recipient">Tên người nhận</label>
@@ -565,34 +590,39 @@
         </div>
 
         <div class="settings-field">
-          <label>Ảnh <span class="settings-note">(assets/photos)</span></label>
+          <label>Ảnh kỷ niệm <span class="settings-note">(tối đa 20 ảnh, mỗi ảnh ≤ 5 MB)</span></label>
           <div class="photo-grid" id="set-photo-grid"></div>
           <div class="settings-row">
             <button class="s-btn" type="button" id="set-photo-add">+ Thêm ảnh</button>
-            <input type="file" id="set-photo-input" accept="image/*" multiple />
+            <input type="file" id="set-photo-input" accept="image/jpeg,image/png,image/webp,image/gif" multiple />
           </div>
           <div class="settings-note" id="set-photo-note"></div>
         </div>
 
         <div class="settings-field">
-          <label for="set-music">Nhạc nền <span class="settings-note">(assets/music)</span></label>
+          <label for="set-music">Nhạc nền</label>
           <div class="settings-row">
             <select id="set-music" class="s-select"></select>
-            <button class="s-btn" type="button" id="set-music-add">+ Thêm bài</button>
-            <input type="file" id="set-music-input" accept="audio/*" />
           </div>
         </div>
 
         <div class="settings-note">
-          Bấm Lưu thì ảnh, nhạc và chữ được ghi thẳng vào thư mục dự án
-          (assets/photos, assets/music, config.json).
+          Bấm <strong>Lưu &amp; Tạo link</strong> để lưu cây thông của riêng bạn và nhận đường link gửi tặng người khác.
+        </div>
+
+        <div class="share-box" id="share-box">
+          <label for="share-url">Link chia sẻ cây thông của bạn:</label>
+          <div class="settings-row">
+            <input type="text" id="share-url" readonly />
+            <button class="s-btn primary" type="button" id="share-copy">Copy link</button>
+          </div>
         </div>
 
         <div class="settings-actions">
           <span></span>
           <div class="right">
             <button class="s-btn" type="button" id="set-cancel">Đóng</button>
-            <button class="s-btn primary" type="button" id="set-save">Lưu</button>
+            <button class="s-btn primary" type="button" id="set-save">Lưu &amp; Tạo link</button>
           </div>
         </div>
         <div id="settings-toast"></div>
@@ -703,49 +733,155 @@
       };
 
       // ==========================================
-      //         Settings (config.json + assets/)
+      //         Settings (Supabase Multi-User + config.json fallback)
       // ==========================================
+      const SUPABASE_URL = "https://srvadtoamohdafxtaudf.supabase.co";
+      const SUPABASE_KEY = "sb_publishable_hbSdFRDxH9MU_5GRLBneXA_ceZSfGuc";
+      const STORAGE_BUCKET = "winter-photos";
+      const MAX_PHOTOS = 20;
+      const MAX_PHOTO_BYTES = 5 * 1024 * 1024;
+
+      const BUILTIN_SONGS = [
+        { label: "Nhạc nền 1 — Yihuik", path: "assets/music/song1_yihuik.mp3" },
+        { label: "Nhạc nền 2 — Yixun", path: "assets/music/song2_yixun.mp3" },
+        { label: "Nhạc nền 3", path: "assets/music/song3.mp3" },
+      ];
+
       const DEFAULT_SETTINGS = {
         recipient: "You",
         wish: "Wishing you a warm and joyful Christmas.",
         signature: "— With love",
         leafColor: "#20c268",
-        music: "",
+        music: "assets/music/song1_yihuik.mp3",
         photos: [],
       };
       const SETTINGS = { ...DEFAULT_SETTINGS };
-      let settingsEditable = false; // true khi chạy bằng server.js (start.bat)
-      let availableSongs = [];
+      let currentTreeId = new URLSearchParams(window.location.search).get("id") || "";
+      let settingsEditable = true;
 
       const isHexColor = (v) => typeof v === "string" && /^#[0-9a-f]{6}$/i.test(v);
-      const assetUrl = (p) => "./" + String(p).replace(/^\.?\//, "").split("/").map(encodeURIComponent).join("/");
-      const fileName = (p) => String(p).split("/").pop();
+      const isHttpUrl = (p) => /^https?:\/\//i.test(String(p || ""));
+      const assetUrl = (p) =>
+        isHttpUrl(p)
+          ? String(p)
+          : "./" + String(p).replace(/^\.?\//, "").split("/").map(encodeURIComponent).join("/");
+      const fileName = (p) => String(p).split("?")[0].split("/").pop();
+
+      function randomTreeId(len = 8) {
+        const chars = "abcdefghjkmnpqrstuvwxyz23456789";
+        const bytes = new Uint8Array(len);
+        crypto.getRandomValues(bytes);
+        return Array.from(bytes, (b) => chars[b % chars.length]).join("");
+      }
+
+      function buildShareUrl(id) {
+        const u = new URL(window.location.href);
+        u.searchParams.set("id", id);
+        return u.toString();
+      }
 
       function applyConfig(cfg) {
         for (const k of ["recipient", "wish", "signature", "music"])
           if (typeof cfg[k] === "string") SETTINGS[k] = cfg[k];
-        if (isHexColor(cfg.leafColor)) SETTINGS.leafColor = cfg.leafColor;
+        const color = cfg.leafColor || cfg.leaf_color;
+        if (isHexColor(color)) SETTINGS.leafColor = color;
         if (Array.isArray(cfg.photos)) SETTINGS.photos = cfg.photos.filter((p) => typeof p === "string");
-        if (Array.isArray(cfg.songs)) availableSongs = cfg.songs;
         DEFAULT_RESOURCES.music = SETTINGS.music ? assetUrl(SETTINGS.music) : "";
         DEFAULT_RESOURCES.photos = SETTINGS.photos.map(assetUrl);
         CONFIG.colors.emeraldGreen = parseInt(SETTINGS.leafColor.slice(1), 16);
       }
 
-      // Có server.js: đọc /api/config (sửa được). Không có: đọc config.json (chỉ xem).
+      async function fetchTreeFromSupabase(id) {
+        const url = `${SUPABASE_URL}/rest/v1/winter_trees?id=eq.${encodeURIComponent(id)}&select=*&limit=1`;
+        const res = await fetch(url, {
+          headers: { apikey: SUPABASE_KEY },
+          cache: "no-store",
+        });
+        if (!res.ok) return null;
+        const rows = await res.json();
+        return Array.isArray(rows) && rows.length ? rows[0] : null;
+      }
+
+      // Đọc cây thông theo ?id=... trên Supabase; nếu không có thì đọc config.json mặc định.
       async function loadConfig() {
-        try {
-          const res = await fetch("./api/config", { cache: "no-store" });
-          if (res.ok) {
-            applyConfig(await res.json());
-            settingsEditable = true;
-            return;
+        if (currentTreeId) {
+          try {
+            const row = await fetchTreeFromSupabase(currentTreeId);
+            if (row) {
+              applyConfig(row);
+              return;
+            }
+          } catch (err) {
+            console.warn("Supabase load failed:", err);
           }
-        } catch {}
+        }
         try {
           const res = await fetch("./config.json", { cache: "no-store" });
           if (res.ok) applyConfig(await res.json());
         } catch {}
+      }
+
+      async function compressImageIfNeeded(file) {
+        if (file.type === "image/gif" || file.size <= 1.2 * 1024 * 1024) return file;
+        try {
+          const bitmap = await createImageBitmap(file);
+          const maxDim = 1600;
+          const scale = Math.min(1, maxDim / Math.max(bitmap.width, bitmap.height));
+          const canvas = document.createElement("canvas");
+          canvas.width = Math.round(bitmap.width * scale);
+          canvas.height = Math.round(bitmap.height * scale);
+          canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+          bitmap.close();
+          const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.85));
+          if (blob && blob.size < file.size) {
+            const base = file.name.replace(/\.[^.]+$/, "") || "photo";
+            return new File([blob], `${base}.jpg`, { type: "image/jpeg" });
+          }
+        } catch {}
+        return file;
+      }
+
+      async function uploadPhotoToSupabase(treeId, index, file) {
+        const prepared = await compressImageIfNeeded(file);
+        if (prepared.size > MAX_PHOTO_BYTES) {
+          throw new Error(`Ảnh "${file.name}" vượt quá 5 MB.`);
+        }
+        const extMatch = prepared.name.toLowerCase().match(/\.(jpe?g|png|webp|gif)$/);
+        const ext = extMatch ? extMatch[0] : ".jpg";
+        const objectPath = `${treeId}/${index}_${Date.now()}${ext}`;
+        const uploadUrl = `${SUPABASE_URL}/storage/v1/object/${STORAGE_BUCKET}/${objectPath}`;
+        const res = await fetch(uploadUrl, {
+          method: "POST",
+          headers: {
+            apikey: SUPABASE_KEY,
+            "Content-Type": prepared.type || "image/jpeg",
+            "x-upsert": "false",
+          },
+          body: prepared,
+        });
+        if (!res.ok) {
+          const errBody = await res.json().catch(() => ({}));
+          throw new Error(errBody.message || errBody.error || `Upload ảnh thất bại (${res.status})`);
+        }
+        return `${SUPABASE_URL}/storage/v1/object/public/${STORAGE_BUCKET}/${objectPath}`;
+      }
+
+      async function saveTreeToSupabase(payload) {
+        const res = await fetch(`${SUPABASE_URL}/rest/v1/winter_trees`, {
+          method: "POST",
+          headers: {
+            apikey: SUPABASE_KEY,
+            "Content-Type": "application/json",
+            Prefer: "return=representation",
+          },
+          body: JSON.stringify(payload),
+        });
+        if (!res.ok) {
+          const errBody = await res.json().catch(() => ({}));
+          throw new Error(errBody.message || errBody.error || `Lưu dữ liệu thất bại (${res.status})`);
+        }
+        const rows = await res.json();
+        return Array.isArray(rows) && rows[0] ? rows[0] : payload;
       }
 
       function subtitleText() {
@@ -819,7 +955,9 @@
         const panel = $("settings-panel");
         const toast = $("settings-toast");
         const toggle = $("settings-toggle");
-        if (!settingsEditable) return; // xem-only: ẩn nút ⚙
+        const shareBox = $("share-box");
+        const shareUrlInput = $("share-url");
+        if (!settingsEditable) return;
         toggle.classList.add("ready");
 
         let draft = null;
@@ -828,6 +966,16 @@
         const showToast = (msg, isError = false) => {
           toast.textContent = msg;
           toast.classList.toggle("error", isError);
+        };
+
+        const showShareUrl = (id) => {
+          if (id) {
+            shareUrlInput.value = buildShareUrl(id);
+            shareBox.classList.add("show");
+          } else {
+            shareUrlInput.value = "";
+            shareBox.classList.remove("show");
+          }
         };
 
         function renderPhotos() {
@@ -850,7 +998,6 @@
             del.textContent = "×";
             del.title = "Xoá ảnh này";
             del.onclick = () => {
-              if (item.path) draft.removed.push(item.path);
               draft.photos.splice(i, 1);
               renderPhotos();
             };
@@ -859,32 +1006,22 @@
           });
           const added = draft.photos.filter((p) => p.file).length;
           const n = draft.photos.length;
-          let note = n ? `${n} ảnh` : "Chưa có ảnh nào. Bấm + Thêm ảnh.";
-          if (added || draft.removed.length)
-            note += ` (chưa lưu: +${added} / −${draft.removed.length})`;
+          let note = n ? `${n}/${MAX_PHOTOS} ảnh` : "Chưa có ảnh nào. Bấm + Thêm ảnh.";
+          if (added) note += ` (${added} ảnh mới chưa lưu)`;
           $("set-photo-note").textContent = note;
         }
 
         function renderMusic() {
           const sel = $("set-music");
           sel.innerHTML = "";
-          const none = new Option("— Không có nhạc —", "");
-          sel.add(none);
-          for (const name of availableSongs) sel.add(new Option(name, `assets/music/${name}`));
-          for (const [i, f] of draft.newSongs.entries())
-            sel.add(new Option(`${f.name} (mới)`, `new:${i}`));
-          sel.value = draft.music;
+          sel.add(new Option("— Không có nhạc —", ""));
+          for (const s of BUILTIN_SONGS) sel.add(new Option(s.label, s.path));
+          sel.value = BUILTIN_SONGS.some((s) => s.path === draft.music) ? draft.music : "";
         }
 
-        async function open() {
-          // đọc lại để thấy cả ảnh/nhạc vừa chép tay vào thư mục
-          try {
-            applyConfig(await api("GET", "./api/config"));
-          } catch {}
+        function open() {
           draft = {
             photos: SETTINGS.photos.map((p) => ({ path: p, name: fileName(p) })),
-            removed: [],
-            newSongs: [],
             music: SETTINGS.music,
           };
           $("set-recipient").value = SETTINGS.recipient;
@@ -893,6 +1030,7 @@
           $("set-leaf").value = SETTINGS.leafColor;
           renderPhotos();
           renderMusic();
+          showShareUrl(currentTreeId);
           showToast("");
           panel.classList.add("open");
           panel.setAttribute("aria-hidden", "false");
@@ -901,7 +1039,7 @@
         function close() {
           panel.classList.remove("open");
           panel.setAttribute("aria-hidden", "true");
-          if (draft) applyLeafColor(SETTINGS.leafColor); // bỏ màu đang xem thử
+          if (draft) applyLeafColor(SETTINGS.leafColor);
           thumbUrls.splice(0).forEach((u) => URL.revokeObjectURL(u));
           draft = null;
         }
@@ -909,48 +1047,53 @@
         async function save() {
           const btn = $("set-save");
           btn.disabled = true;
-          showToast("Đang lưu…");
           try {
-            const photosBefore = SETTINGS.photos.join("|");
+            const treeId = randomTreeId(8);
+            const photoUrls = [];
+            const newCount = draft.photos.filter((p) => p.file).length;
+            let uploaded = 0;
 
-            for (const p of draft.removed)
-              await api("DELETE", `./api/photos?name=${encodeURIComponent(fileName(p))}`);
-
-            const order = [];
-            for (const item of draft.photos) {
+            for (let i = 0; i < draft.photos.length; i++) {
+              const item = draft.photos[i];
               if (item.file) {
-                const r = await api("POST", `./api/photos?name=${encodeURIComponent(item.file.name)}`, item.file);
-                order.push(r.path);
-              } else order.push(item.path);
+                uploaded++;
+                showToast(`Đang tải ảnh lên (${uploaded}/${newCount})…`);
+                const publicUrl = await uploadPhotoToSupabase(treeId, i, item.file);
+                photoUrls.push(publicUrl);
+              } else {
+                photoUrls.push(item.path);
+              }
             }
 
-            let music = draft.music;
-            for (const [i, f] of draft.newSongs.entries()) {
-              const r = await api("POST", `./api/music?name=${encodeURIComponent(f.name)}`, f);
-              if (music === `new:${i}`) music = r.path;
-            }
+            showToast("Đang tạo link chia sẻ…");
+            const saved = await saveTreeToSupabase({
+              id: treeId,
+              recipient: $("set-recipient").value.trim() || "You",
+              wish: $("set-wish").value.trim() || DEFAULT_SETTINGS.wish,
+              signature: $("set-signature").value.trim(),
+              leaf_color: $("set-leaf").value,
+              music: draft.music,
+              photos: photoUrls,
+            });
 
-            const cfg = await api("POST", "./api/config", {
-              recipient: $("set-recipient").value,
-              wish: $("set-wish").value,
-              signature: $("set-signature").value,
-              leafColor: $("set-leaf").value,
-              music,
-              photos: order,
-            }, true);
+            currentTreeId = saved.id || treeId;
+            const shareUrl = buildShareUrl(currentTreeId);
+            window.history.replaceState(null, "", shareUrl);
 
-            applyConfig(cfg);
+            applyConfig(saved);
             applyTextSettings();
             applyLeafColor(SETTINGS.leafColor);
             setMusicSrc(DEFAULT_RESOURCES.music);
-            if (SETTINGS.photos.join("|") !== photosBefore || draft.removed.length) {
-              clearPhotos();
-              createDefaultPhotos();
-            }
-            close();
+            clearPhotos();
+            createDefaultPhotos();
+
+            draft.photos = SETTINGS.photos.map((p) => ({ path: p, name: fileName(p) }));
+            renderPhotos();
+            showShareUrl(currentTreeId);
+            showToast("Đã tạo xong! Copy link ở trên để gửi cho người nhận.");
           } catch (err) {
             console.warn("Save failed:", err);
-            showToast("Lưu không được: " + err.message + ". Cửa sổ server (start.bat) còn mở không?", true);
+            showToast("Lỗi khi lưu: " + err.message, true);
           } finally {
             btn.disabled = false;
           }
@@ -962,6 +1105,18 @@
         });
         $("set-cancel").onclick = close;
         $("set-save").onclick = save;
+        $("share-copy").onclick = async () => {
+          const url = shareUrlInput.value;
+          if (!url) return;
+          try {
+            await navigator.clipboard.writeText(url);
+            showToast("Đã copy link vào clipboard!");
+          } catch {
+            shareUrlInput.select();
+            document.execCommand("copy");
+            showToast("Đã copy link!");
+          }
+        };
         panel.addEventListener("click", (e) => {
           if (e.target === panel) close();
         });
@@ -979,6 +1134,10 @@
         $("set-photo-input").addEventListener("change", (e) => {
           for (const f of e.target.files || []) {
             if (!f.type.startsWith("image/")) continue;
+            if (draft.photos.length >= MAX_PHOTOS) {
+              showToast(`Chỉ chọn tối đa ${MAX_PHOTOS} ảnh.`, true);
+              break;
+            }
             draft.photos.push({ file: f, name: f.name });
           }
           e.target.value = "";
@@ -986,15 +1145,6 @@
         });
 
         $("set-music").addEventListener("change", (e) => (draft.music = e.target.value));
-        $("set-music-add").onclick = () => $("set-music-input").click();
-        $("set-music-input").addEventListener("change", (e) => {
-          const f = e.target.files?.[0];
-          e.target.value = "";
-          if (!f) return;
-          draft.newSongs.push(f);
-          draft.music = `new:${draft.newSongs.length - 1}`;
-          renderMusic();
-        });
       }
 
       let domTypewriter = {
@@ -2285,9 +2435,10 @@
 
       function createDefaultPhotos() {
         const loader = new THREE.TextureLoader();
+        loader.setCrossOrigin("anonymous");
 
         DEFAULT_RESOURCES.photos.forEach((url) => {
-          const isGif = url.toLowerCase().endsWith(".gif");
+          const isGif = url.split("?")[0].toLowerCase().endsWith(".gif");
           if (isGif) {
             fetch(url)
               .then((res) => {
