@@ -486,31 +486,6 @@
         font-size: 12px; color: #9be7b5; min-height: 16px; margin-top: 8px;
       }
       #settings-toast.error { color: #ff8c9c; }
-      .share-box {
-        display: none;
-        margin-top: 14px;
-        padding: 12px;
-        border-radius: 8px;
-        background: rgba(32, 194, 104, 0.12);
-        border: 1px solid rgba(155, 231, 181, 0.4);
-      }
-      .share-box.show { display: block; }
-      .share-box label {
-        display: block;
-        font-size: 12px;
-        color: #9be7b5;
-        margin-bottom: 6px;
-      }
-      .share-box input {
-        flex: 1;
-        min-width: 180px;
-        background: rgba(0, 0, 0, 0.45);
-        border: 1px solid rgba(155, 231, 181, 0.4);
-        border-radius: 6px;
-        color: #fff;
-        padding: 7px 10px;
-        font-size: 13px;
-      }
     </style>
 
     <script type="importmap">
@@ -564,7 +539,7 @@
 
     <div id="settings-panel" aria-hidden="true">
       <div class="settings-card" role="dialog" aria-labelledby="settings-title">
-        <h2 id="settings-title">Tạo cây thông của bạn</h2>
+        <h2 id="settings-title">Cài đặt cá nhân</h2>
 
         <div class="settings-field">
           <label for="set-recipient">Tên người nhận</label>
@@ -590,7 +565,7 @@
         </div>
 
         <div class="settings-field">
-          <label>Ảnh kỷ niệm <span class="settings-note">(tối đa 20 ảnh, mỗi ảnh ≤ 5 MB)</span></label>
+          <label>Ảnh kỷ niệm</label>
           <div class="photo-grid" id="set-photo-grid"></div>
           <div class="settings-row">
             <button class="s-btn" type="button" id="set-photo-add">+ Thêm ảnh</button>
@@ -607,22 +582,14 @@
         </div>
 
         <div class="settings-note">
-          Bấm <strong>Lưu &amp; Tạo link</strong> để lưu cây thông của riêng bạn và nhận đường link gửi tặng người khác.
-        </div>
-
-        <div class="share-box" id="share-box">
-          <label for="share-url">Link chia sẻ cây thông của bạn:</label>
-          <div class="settings-row">
-            <input type="text" id="share-url" readonly />
-            <button class="s-btn primary" type="button" id="share-copy">Copy link</button>
-          </div>
+          Ảnh, lời chúc và nhạc nền được lưu riêng trên trình duyệt của bạn.
         </div>
 
         <div class="settings-actions">
           <span></span>
           <div class="right">
             <button class="s-btn" type="button" id="set-cancel">Đóng</button>
-            <button class="s-btn primary" type="button" id="set-save">Lưu &amp; Tạo link</button>
+            <button class="s-btn primary" type="button" id="set-save">Lưu</button>
           </div>
         </div>
         <div id="settings-toast"></div>
@@ -733,13 +700,12 @@
       };
 
       // ==========================================
-      //         Settings (Supabase Multi-User + config.json fallback)
+      //         Settings (Personal IndexedDB + config.json fallback)
       // ==========================================
-      const SUPABASE_URL = "https://srvadtoamohdafxtaudf.supabase.co";
-      const SUPABASE_KEY = "sb_publishable_hbSdFRDxH9MU_5GRLBneXA_ceZSfGuc";
-      const STORAGE_BUCKET = "winter-photos";
-      const MAX_PHOTOS = 20;
-      const MAX_PHOTO_BYTES = 5 * 1024 * 1024;
+      const IDB_NAME = "winter-magic-personal";
+      const IDB_STORE = "settings";
+      const IDB_KEY = "profile";
+      const MAX_PHOTOS = 30;
 
       const BUILTIN_SONGS = [
         { label: "Nhạc nền 1 — Yihuik", path: "assets/music/song1_yihuik.mp3" },
@@ -753,135 +719,103 @@
         signature: "— With love",
         leafColor: "#20c268",
         music: "assets/music/song1_yihuik.mp3",
-        photos: [],
+        photos: [], // array of { name, blob?, path? }
       };
       const SETTINGS = { ...DEFAULT_SETTINGS };
-      let currentTreeId = new URLSearchParams(window.location.search).get("id") || "";
       let settingsEditable = true;
+      let activePhotoBlobUrls = [];
+      const gifPhotoUrls = new Set();
 
       const isHexColor = (v) => typeof v === "string" && /^#[0-9a-f]{6}$/i.test(v);
-      const isHttpUrl = (p) => /^https?:\/\//i.test(String(p || ""));
       const assetUrl = (p) =>
-        isHttpUrl(p)
+        /^https?:\/\/|^blob:/i.test(String(p || ""))
           ? String(p)
           : "./" + String(p).replace(/^\.?\//, "").split("/").map(encodeURIComponent).join("/");
       const fileName = (p) => String(p).split("?")[0].split("/").pop();
 
-      function randomTreeId(len = 8) {
-        const chars = "abcdefghjkmnpqrstuvwxyz23456789";
-        const bytes = new Uint8Array(len);
-        crypto.getRandomValues(bytes);
-        return Array.from(bytes, (b) => chars[b % chars.length]).join("");
+      function openPersonalDB() {
+        return new Promise((resolve, reject) => {
+          const req = indexedDB.open(IDB_NAME, 1);
+          req.onupgradeneeded = () => {
+            if (!req.result.objectStoreNames.contains(IDB_STORE)) {
+              req.result.createObjectStore(IDB_STORE);
+            }
+          };
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => reject(req.error);
+        });
       }
 
-      function buildShareUrl(id) {
-        const u = new URL(window.location.href);
-        u.searchParams.set("id", id);
-        return u.toString();
+      async function loadPersonalFromDB() {
+        const db = await openPersonalDB();
+        return new Promise((resolve, reject) => {
+          const tx = db.transaction(IDB_STORE, "readonly");
+          const req = tx.objectStore(IDB_STORE).get(IDB_KEY);
+          req.onsuccess = () => resolve(req.result || null);
+          req.onerror = () => reject(req.error);
+        });
+      }
+
+      async function savePersonalToDB(data) {
+        const db = await openPersonalDB();
+        return new Promise((resolve, reject) => {
+          const tx = db.transaction(IDB_STORE, "readwrite");
+          tx.objectStore(IDB_STORE).put(data, IDB_KEY);
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => reject(tx.error);
+        });
       }
 
       function applyConfig(cfg) {
         for (const k of ["recipient", "wish", "signature", "music"])
           if (typeof cfg[k] === "string") SETTINGS[k] = cfg[k];
-        const color = cfg.leafColor || cfg.leaf_color;
-        if (isHexColor(color)) SETTINGS.leafColor = color;
-        if (Array.isArray(cfg.photos)) SETTINGS.photos = cfg.photos.filter((p) => typeof p === "string");
+        if (isHexColor(cfg.leafColor)) SETTINGS.leafColor = cfg.leafColor;
+
+        activePhotoBlobUrls.splice(0).forEach((u) => URL.revokeObjectURL(u));
+        gifPhotoUrls.clear();
+
+        const normalizedPhotos = [];
+        const resolvedUrls = [];
+        if (Array.isArray(cfg.photos)) {
+          for (const item of cfg.photos) {
+            if (typeof item === "string") {
+              normalizedPhotos.push({ name: fileName(item), path: item });
+              const u = assetUrl(item);
+              if (u.toLowerCase().endsWith(".gif")) gifPhotoUrls.add(u);
+              resolvedUrls.push(u);
+            } else if (item && item.blob instanceof Blob) {
+              const name = item.name || "photo.jpg";
+              normalizedPhotos.push({ name, blob: item.blob });
+              const u = URL.createObjectURL(item.blob);
+              activePhotoBlobUrls.push(u);
+              if (item.blob.type === "image/gif" || name.toLowerCase().endsWith(".gif")) {
+                gifPhotoUrls.add(u);
+              }
+              resolvedUrls.push(u);
+            }
+          }
+        }
+        SETTINGS.photos = normalizedPhotos;
         DEFAULT_RESOURCES.music = SETTINGS.music ? assetUrl(SETTINGS.music) : "";
-        DEFAULT_RESOURCES.photos = SETTINGS.photos.map(assetUrl);
+        DEFAULT_RESOURCES.photos = resolvedUrls;
         CONFIG.colors.emeraldGreen = parseInt(SETTINGS.leafColor.slice(1), 16);
       }
 
-      async function fetchTreeFromSupabase(id) {
-        const url = `${SUPABASE_URL}/rest/v1/winter_trees?id=eq.${encodeURIComponent(id)}&select=*&limit=1`;
-        const res = await fetch(url, {
-          headers: { apikey: SUPABASE_KEY },
-          cache: "no-store",
-        });
-        if (!res.ok) return null;
-        const rows = await res.json();
-        return Array.isArray(rows) && rows.length ? rows[0] : null;
-      }
-
-      // Đọc cây thông theo ?id=... trên Supabase; nếu không có thì đọc config.json mặc định.
+      // Đọc cấu hình cá nhân từ IndexedDB của trình duyệt; nếu chưa có thì đọc config.json mặc định.
       async function loadConfig() {
-        if (currentTreeId) {
-          try {
-            const row = await fetchTreeFromSupabase(currentTreeId);
-            if (row) {
-              applyConfig(row);
-              return;
-            }
-          } catch (err) {
-            console.warn("Supabase load failed:", err);
+        try {
+          const saved = await loadPersonalFromDB();
+          if (saved) {
+            applyConfig(saved);
+            return;
           }
+        } catch (err) {
+          console.warn("IndexedDB load failed:", err);
         }
         try {
           const res = await fetch("./config.json", { cache: "no-store" });
           if (res.ok) applyConfig(await res.json());
         } catch {}
-      }
-
-      async function compressImageIfNeeded(file) {
-        if (file.type === "image/gif" || file.size <= 1.2 * 1024 * 1024) return file;
-        try {
-          const bitmap = await createImageBitmap(file);
-          const maxDim = 1600;
-          const scale = Math.min(1, maxDim / Math.max(bitmap.width, bitmap.height));
-          const canvas = document.createElement("canvas");
-          canvas.width = Math.round(bitmap.width * scale);
-          canvas.height = Math.round(bitmap.height * scale);
-          canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-          bitmap.close();
-          const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.85));
-          if (blob && blob.size < file.size) {
-            const base = file.name.replace(/\.[^.]+$/, "") || "photo";
-            return new File([blob], `${base}.jpg`, { type: "image/jpeg" });
-          }
-        } catch {}
-        return file;
-      }
-
-      async function uploadPhotoToSupabase(treeId, index, file) {
-        const prepared = await compressImageIfNeeded(file);
-        if (prepared.size > MAX_PHOTO_BYTES) {
-          throw new Error(`Ảnh "${file.name}" vượt quá 5 MB.`);
-        }
-        const extMatch = prepared.name.toLowerCase().match(/\.(jpe?g|png|webp|gif)$/);
-        const ext = extMatch ? extMatch[0] : ".jpg";
-        const objectPath = `${treeId}/${index}_${Date.now()}${ext}`;
-        const uploadUrl = `${SUPABASE_URL}/storage/v1/object/${STORAGE_BUCKET}/${objectPath}`;
-        const res = await fetch(uploadUrl, {
-          method: "POST",
-          headers: {
-            apikey: SUPABASE_KEY,
-            "Content-Type": prepared.type || "image/jpeg",
-            "x-upsert": "false",
-          },
-          body: prepared,
-        });
-        if (!res.ok) {
-          const errBody = await res.json().catch(() => ({}));
-          throw new Error(errBody.message || errBody.error || `Upload ảnh thất bại (${res.status})`);
-        }
-        return `${SUPABASE_URL}/storage/v1/object/public/${STORAGE_BUCKET}/${objectPath}`;
-      }
-
-      async function saveTreeToSupabase(payload) {
-        const res = await fetch(`${SUPABASE_URL}/rest/v1/winter_trees`, {
-          method: "POST",
-          headers: {
-            apikey: SUPABASE_KEY,
-            "Content-Type": "application/json",
-            Prefer: "return=representation",
-          },
-          body: JSON.stringify(payload),
-        });
-        if (!res.ok) {
-          const errBody = await res.json().catch(() => ({}));
-          throw new Error(errBody.message || errBody.error || `Lưu dữ liệu thất bại (${res.status})`);
-        }
-        const rows = await res.json();
-        return Array.isArray(rows) && rows[0] ? rows[0] : payload;
       }
 
       function subtitleText() {
@@ -955,8 +889,6 @@
         const panel = $("settings-panel");
         const toast = $("settings-toast");
         const toggle = $("settings-toggle");
-        const shareBox = $("share-box");
-        const shareUrlInput = $("share-url");
         if (!settingsEditable) return;
         toggle.classList.add("ready");
 
@@ -968,28 +900,20 @@
           toast.classList.toggle("error", isError);
         };
 
-        const showShareUrl = (id) => {
-          if (id) {
-            shareUrlInput.value = buildShareUrl(id);
-            shareBox.classList.add("show");
-          } else {
-            shareUrlInput.value = "";
-            shareBox.classList.remove("show");
-          }
-        };
-
         function renderPhotos() {
           thumbUrls.splice(0).forEach((u) => URL.revokeObjectURL(u));
           const grid = $("set-photo-grid");
           grid.innerHTML = "";
           draft.photos.forEach((item, i) => {
             const cell = document.createElement("div");
-            cell.className = "thumb" + (item.file ? " new" : "");
+            cell.className = "thumb" + (item.isNew ? " new" : "");
             const img = document.createElement("img");
-            if (item.file) {
-              img.src = URL.createObjectURL(item.file);
+            if (item.blob) {
+              img.src = URL.createObjectURL(item.blob);
               thumbUrls.push(img.src);
-            } else img.src = assetUrl(item.path);
+            } else {
+              img.src = assetUrl(item.path);
+            }
             img.alt = item.name;
             img.title = item.name;
             img.loading = "lazy";
@@ -1004,9 +928,9 @@
             cell.append(img, del);
             grid.appendChild(cell);
           });
-          const added = draft.photos.filter((p) => p.file).length;
+          const added = draft.photos.filter((p) => p.isNew).length;
           const n = draft.photos.length;
-          let note = n ? `${n}/${MAX_PHOTOS} ảnh` : "Chưa có ảnh nào. Bấm + Thêm ảnh.";
+          let note = n ? `${n} ảnh` : "Chưa có ảnh nào. Bấm + Thêm ảnh.";
           if (added) note += ` (${added} ảnh mới chưa lưu)`;
           $("set-photo-note").textContent = note;
         }
@@ -1021,7 +945,7 @@
 
         function open() {
           draft = {
-            photos: SETTINGS.photos.map((p) => ({ path: p, name: fileName(p) })),
+            photos: SETTINGS.photos.map((p) => ({ name: p.name, blob: p.blob, path: p.path })),
             music: SETTINGS.music,
           };
           $("set-recipient").value = SETTINGS.recipient;
@@ -1030,7 +954,6 @@
           $("set-leaf").value = SETTINGS.leafColor;
           renderPhotos();
           renderMusic();
-          showShareUrl(currentTreeId);
           showToast("");
           panel.classList.add("open");
           panel.setAttribute("aria-hidden", "false");
@@ -1047,53 +970,28 @@
         async function save() {
           const btn = $("set-save");
           btn.disabled = true;
+          showToast("Đang lưu…");
           try {
-            const treeId = randomTreeId(8);
-            const photoUrls = [];
-            const newCount = draft.photos.filter((p) => p.file).length;
-            let uploaded = 0;
-
-            for (let i = 0; i < draft.photos.length; i++) {
-              const item = draft.photos[i];
-              if (item.file) {
-                uploaded++;
-                showToast(`Đang tải ảnh lên (${uploaded}/${newCount})…`);
-                const publicUrl = await uploadPhotoToSupabase(treeId, i, item.file);
-                photoUrls.push(publicUrl);
-              } else {
-                photoUrls.push(item.path);
-              }
-            }
-
-            showToast("Đang tạo link chia sẻ…");
-            const saved = await saveTreeToSupabase({
-              id: treeId,
+            const payload = {
               recipient: $("set-recipient").value.trim() || "You",
               wish: $("set-wish").value.trim() || DEFAULT_SETTINGS.wish,
               signature: $("set-signature").value.trim(),
-              leaf_color: $("set-leaf").value,
+              leafColor: $("set-leaf").value,
               music: draft.music,
-              photos: photoUrls,
-            });
+              photos: draft.photos.map((p) => (p.blob ? { name: p.name, blob: p.blob } : p.path)),
+            };
 
-            currentTreeId = saved.id || treeId;
-            const shareUrl = buildShareUrl(currentTreeId);
-            window.history.replaceState(null, "", shareUrl);
-
-            applyConfig(saved);
+            await savePersonalToDB(payload);
+            applyConfig(payload);
             applyTextSettings();
             applyLeafColor(SETTINGS.leafColor);
             setMusicSrc(DEFAULT_RESOURCES.music);
             clearPhotos();
             createDefaultPhotos();
-
-            draft.photos = SETTINGS.photos.map((p) => ({ path: p, name: fileName(p) }));
-            renderPhotos();
-            showShareUrl(currentTreeId);
-            showToast("Đã tạo xong! Copy link ở trên để gửi cho người nhận.");
+            close();
           } catch (err) {
             console.warn("Save failed:", err);
-            showToast("Lỗi khi lưu: " + err.message, true);
+            showToast("Lưu không được: " + err.message, true);
           } finally {
             btn.disabled = false;
           }
@@ -1105,18 +1003,6 @@
         });
         $("set-cancel").onclick = close;
         $("set-save").onclick = save;
-        $("share-copy").onclick = async () => {
-          const url = shareUrlInput.value;
-          if (!url) return;
-          try {
-            await navigator.clipboard.writeText(url);
-            showToast("Đã copy link vào clipboard!");
-          } catch {
-            shareUrlInput.select();
-            document.execCommand("copy");
-            showToast("Đã copy link!");
-          }
-        };
         panel.addEventListener("click", (e) => {
           if (e.target === panel) close();
         });
@@ -1138,7 +1024,7 @@
               showToast(`Chỉ chọn tối đa ${MAX_PHOTOS} ảnh.`, true);
               break;
             }
-            draft.photos.push({ file: f, name: f.name });
+            draft.photos.push({ name: f.name, blob: f, isNew: true });
           }
           e.target.value = "";
           renderPhotos();
@@ -2438,7 +2324,7 @@
         loader.setCrossOrigin("anonymous");
 
         DEFAULT_RESOURCES.photos.forEach((url) => {
-          const isGif = url.split("?")[0].toLowerCase().endsWith(".gif");
+          const isGif = gifPhotoUrls.has(url) || url.split("?")[0].toLowerCase().endsWith(".gif");
           if (isGif) {
             fetch(url)
               .then((res) => {
