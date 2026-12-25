@@ -13,7 +13,7 @@ const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const CONFIG_FILE = path.join(ROOT, "config.json");
 const PHOTO_DIR = path.join(ROOT, "assets", "photos");
 const MUSIC_DIR = path.join(ROOT, "assets", "music");
-const HOST = "127.0.0.1";
+const HOST = process.env.HOST || (process.env.RENDER || process.env.PORT ? "0.0.0.0" : "127.0.0.1");
 const START_PORT = Number(process.env.PORT) || 3000;
 const MAX_UPLOAD = 60 * 1024 * 1024; // 60 MB
 
@@ -252,7 +252,7 @@ const server = http.createServer(async (req, res) => {
 });
 
 function openBrowser(url) {
-  if (process.env.NO_OPEN) return;
+  if (process.env.NO_OPEN || process.env.RENDER || HOST === "0.0.0.0") return;
   const cmd =
     process.platform === "win32" ? `start "" "${url}"` : process.platform === "darwin" ? `open "${url}"` : `xdg-open "${url}"`;
   exec(cmd, () => {});
